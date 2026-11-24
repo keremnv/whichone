@@ -88,6 +88,7 @@ class LiteLLMDecisionAdapter:
     env_file: Path | None = None
     timeout_s: float = 60.0
     temperature: float = 0.0
+    max_tokens: int = 512
 
     def _resolve_key(self) -> str:
         key = self.api_key or load_env_key(self.env_var, self.env_file)
@@ -229,6 +230,7 @@ class LiteLLMDecisionAdapter:
             "messages": [{"role": "user", "content": content}],
             "api_key": api_key,
             "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
             "timeout": self.timeout_s,
             "response_format": {"type": "json_object"},
         }

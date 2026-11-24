@@ -115,6 +115,10 @@ def test_readonly_sql_blocks_mutations_and_allows_json_functions(tmp_path: Path)
     schema = inspect_schema(db)
     assert "native_tracks" in schema["tables"]
     assert "v_episode_spatial_contacts" in schema["views"]
+    assert len(schema["runs"]) == 1
+    assert schema["runs"][0]["run_id"] == 1
+    assert schema["row_counts"]["appearance_episodes"] == 2
+    assert schema["row_counts"]["entities"] == 2
     assert _sha256(db) == before
 
 

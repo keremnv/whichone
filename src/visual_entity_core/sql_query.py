@@ -97,8 +97,34 @@ def inspect_schema(db_path: Path) -> dict[str, Any]:
                     "ORDER BY applied_utc"
                 ).fetchall()
             ]
+        runs_summary: list[dict[str, Any]] = []
+        if "runs" in tables:
+            runs_summary = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT run_id, media_kind, media_name, media_width, media_height, "
+                    "media_fps, model, prompt FROM runs ORDER BY run_id LIMIT 25"
+                ).fetchall()
+            ]
+        row_counts: dict[str, int] = {}
+        for tname in (
+            "runs",
+            "native_tracks",
+            "observations",
+            "appearance_episodes",
+            "entities",
+            "entity_episode_links",
+            "identity_judgments",
+            "review_events",
+        ):
+            if tname in tables:
+                row_counts[tname] = int(
+                    conn.execute(f'SELECT COUNT(*) FROM "{tname}"').fetchone()[0]
+                )
         return {
             "db_path": str(db_path),
+            "runs": runs_summary,
+            "row_counts": row_counts,
             "tables": tables,
             "views": views,
             "extensions": extensions,

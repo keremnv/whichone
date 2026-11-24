@@ -4,26 +4,32 @@ from __future__ import annotations
 
 AGENT_INSTRUCTIONS = """# Operating Rules for Visual-Entity Memory Agents
 
-1. Inspect the schema first (`schema` / `get_schema`). Never guess table or column names.
-2. Never equate `native_tracks.native_track_id` with physical object identity. A single native
-   tracker track can merge different physical objects across disappearance gaps; always use
-   `appearance_episodes` and `entity_episode_links`.
-3. Strictly separate trusted (`status = 'accepted'`) from provisional (`status = 'proposed'`)
-   and rejected/superseded links. Use `v_entity_trusted_timeline` for trusted entity timelines
-   and query `entity_episode_links` explicitly to audit unreviewed proposals.
-4. Distinguish absence of observations from physical absence. Unobserved gaps only prove no
+1. ALWAYS call `get_schema` first. It returns exact table/view schemas, `row_counts`, and the
+   exact `runs` inventory (`run_id` is ALWAYS an integer like `1`, never a filename string, and
+   `media_name` may include suffixes like `_2fps.mp4`). Never filter `runs` by a guessed string.
+2. Check `row_counts` from `get_schema`: if `entities == 0` (Layer 1 + 1.5 run without identity
+   linking), query `v_episode_summary`, `observations`, `v_episode_concurrent_overlaps`, and
+   `v_episode_spatial_contacts` directly instead of `v_entity_trusted_timeline`.
+3. Never equate `native_tracks.native_track_id` with physical object identity. A single native
+   tracker track can merge different physical objects across disappearance gaps; use
+   `appearance_episodes` and `entity_episode_links` (or `v_entity_trusted_timeline`).
+4. Strictly separate trusted (`status = 'accepted'`) from provisional (`status = 'proposed'`)
+   and `rejected` / `superseded` links. Note that `entity_episode_links.status` holds the
+   CURRENT link status (e.g. `'rejected'`), while `review_events` stores transition history
+   (`old_status -> new_status`).
+5. Distinguish absence of observations from physical absence. Unobserved gaps only prove no
    detection was recorded, not that an object ceased to exist.
-5. Check `identity_judgments` + `judgment_episode_context` for competing or uncertain judgments
+6. Check `identity_judgments` + `judgment_episode_context` for competing or uncertain judgments
    (`policy_outcome = 'uncertain_unlinked'`, `calibrated = 0`, `probabilities_json`,
    `choice_confidence`, `any_match_noul`).
-6. Treat `observations.class_name` from prompt-free detectors as a noisy Layer 1 hint rather
+7. Treat `observations.class_name` from prompt-free detectors as a noisy Layer 1 hint rather
    than ground truth; verify with visual inspection when class names look unusual or conflicting.
-7. Use Layer 1.5 views (`v_episode_summary`, `v_native_track_episodes`, `v_episode_gaps`,
-   `v_episode_concurrent_overlaps`, `v_episode_spatial_contacts`) to filter temporal and spatial
-   candidate windows before looking at pixels.
-8. Inspect raw pixels selectively via `inspect_obs` (`crop`, `frame`, `strip`) or `compare_obs`
-   when SQL flags ambiguity, `obs_count = 1` glitches, visual attributes/text, or candidate
-   interactions.
+8. Whenever a question asks for ANY visual attribute (colors, text/book titles, clothing,
+   actions/posture, verifying whether a detection is a false positive, or distinguishing unlinked
+   episodes), FIRST narrow candidate episodes/entities via SQL, THEN ALWAYS call
+   `inspect_observation` (`view='strip'` across an episode or `view='frame'` for full scene
+   context) or `compare_observations` (across distinct entities/episodes). If a single `crop` is
+   blurry, inspect a multi-frame `strip` or `frame` before concluding.
 9. Preserve uncertainty and cite exact provenance IDs (`run_id`, `obs_id`, `episode_id`,
    `episode_link_id`, `judgment_id`, frame/timestamp ranges).
 """

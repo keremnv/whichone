@@ -222,6 +222,18 @@ def test_fail_closed_policy_blocks_argmax_mismatch_and_uncalibrated_when_require
             (r3["episode_link_id"],),
         ).fetchone()[0]
         assert status == "proposed"
+
+        # 4. Single-query v_episode_judgments_audit exposes judgment + link status cleanly
+        aud = conn.execute(
+            "SELECT query_episode_id, chosen_entity_id, current_link_status, calibrated "
+            "FROM v_episode_judgments_audit WHERE judgment_id = ?",
+            (r3["judgment_id"],),
+        ).fetchone()
+        assert aud is not None
+        assert aud["query_episode_id"] == ep1
+        assert aud["chosen_entity_id"] == "ent_001"
+        assert aud["current_link_status"] == "proposed"
+        assert aud["calibrated"] == 1
     finally:
         conn.close()
 

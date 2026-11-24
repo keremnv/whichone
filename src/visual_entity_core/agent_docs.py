@@ -19,9 +19,10 @@ AGENT_INSTRUCTIONS = """# Operating Rules for Visual-Entity Memory Agents
    (`old_status -> new_status`).
 5. Distinguish absence of observations from physical absence. Unobserved gaps only prove no
    detection was recorded, not that an object ceased to exist.
-6. Check `identity_judgments` + `judgment_episode_context` for competing or uncertain judgments
-   (`policy_outcome = 'uncertain_unlinked'`, `calibrated = 0`, `probabilities_json`,
-   `choice_confidence`, `any_match_noul`).
+6. Check `v_episode_judgments_audit` (single-query join over `identity_judgments`,
+   `judgment_episode_context`, `entity_episode_links`, and `review_events`) to audit rejected
+   proposals, competing or uncertain judgments (`policy_outcome = 'uncertain_unlinked'`,
+   `calibrated = 0`, `probabilities_json`, `choice_confidence`, `any_match_noul`).
 7. Treat `observations.class_name` from prompt-free detectors as a noisy Layer 1 hint rather
    than ground truth; verify with visual inspection when class names look unusual or conflicting.
 8. Whenever a question asks for ANY visual attribute (colors, text/book titles, clothing,
@@ -49,7 +50,8 @@ SCHEMA_SUMMARY = """# visual-entity-core v1 Schema Summary
                         derivation_params_json)
   - episode_observations(episode_id, obs_id)
   - Views: v_episode_summary, v_native_track_episodes, v_entity_trusted_timeline,
-           v_episode_gaps, v_episode_concurrent_overlaps, v_episode_spatial_contacts
+           v_episode_gaps, v_episode_concurrent_overlaps, v_episode_spatial_contacts,
+           v_episode_judgments_audit
 - Layer 2 (Revisable hypotheses & judgments):
   - entities(entity_id, label, notes, created_utc)
   - entity_episode_links(episode_link_id, entity_id, episode_id, status, confidence, source,

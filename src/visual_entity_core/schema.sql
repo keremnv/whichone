@@ -383,3 +383,48 @@ JOIN episode_observations eob ON eob.obs_id = ob.obs_id
 JOIN runs r ON r.run_id = oa.run_id
 WHERE eoa.episode_id < eob.episode_id
 GROUP BY oa.run_id, eoa.episode_id, eob.episode_id;
+
+-- Single-query Layer 2 audit view uniting identity_judgments, episode context, current
+-- link status, and latest review transition (eliminates fragile 4-table manual joins).
+CREATE VIEW IF NOT EXISTS v_episode_judgments_audit AS
+SELECT
+    j.judgment_id,
+    jc.query_episode_id,
+    ep.run_id,
+    r.media_name,
+    ep.start_frame,
+    ep.end_frame,
+    ROUND(ep.start_timestamp_s, 3) AS start_timestamp_s,
+    ROUND(ep.end_timestamp_s, 3) AS end_timestamp_s,
+    j.requested_model,
+    j.returned_model,
+    j.calibrated,
+    j.choice,
+    j.chosen_entity_id,
+    j.probabilities_json,
+    j.choice_confidence,
+    j.any_match_noul,
+    j.policy_outcome,
+    jc.episode_link_id,
+    l.entity_id AS linked_entity_id,
+    l.status AS current_link_status,
+    l.source AS link_source,
+    (
+        SELECT rev.old_status || '->' || rev.new_status
+        FROM review_events rev
+        WHERE rev.episode_link_id = jc.episode_link_id
+        ORDER BY rev.review_id DESC
+        LIMIT 1
+    ) AS latest_review_transition,
+    (
+        SELECT GROUP_CONCAT(la.entity_id, ',')
+        FROM entity_episode_links la
+        WHERE la.episode_id = jc.query_episode_id AND la.status = 'accepted'
+    ) AS current_accepted_entity_ids,
+    j.cost_usd,
+    j.latency_ms
+FROM identity_judgments j
+JOIN judgment_episode_context jc ON jc.judgment_id = j.judgment_id
+JOIN appearance_episodes ep ON ep.episode_id = jc.query_episode_id
+JOIN runs r ON r.run_id = ep.run_id
+LEFT JOIN entity_episode_links l ON l.episode_link_id = jc.episode_link_id;

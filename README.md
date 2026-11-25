@@ -2,7 +2,7 @@
 
 Source-grounded, revisable persistent visual-entity memory over ordinary SQLite (`MIT` licence; temporary working name).
 
-> **Status (`2026-11-24`, v0.1.2 prototype):** Core storage, episode derivation, strict read-only SQL, targeted pixel inspection (`crop`/`frame`/`strip`/`compare`), MCP (`stdio` verified end-to-end), `[decision]` (`litellm.systemone` + `vlm_structured`), and `[yoloe]` local CPU ingestion are implemented and tested (`11/11` tests passing). Unattended multi-episode `process-run` linking and autonomous System One ↔ System Two link-lifecycle semantics are currently under architectural design before v0.2.
+> **Status (`2026-11-25`, v0.2.0-dev on branch `v0.2-process-run`):** Core storage, episode derivation, strict read-only SQL, targeted pixel inspection, MCP, `[decision]`, and `[yoloe]` ingestion as in v0.1.2, plus **unattended System-One-only linking** (`process_runs` / `vec process-run`) and per-observation identity export (`export_identities` / `vec export`). 14/14 tests passing. System Two link-lifecycle semantics are out of scope for v0.2.
 
 ## Architecture
 
@@ -32,7 +32,23 @@ vec --db memory.sqlite3 schema
 vec --db memory.sqlite3 sql --sql "SELECT * FROM v_episode_summary LIMIT 10"
 vec --db memory.sqlite3 inspect --episode ep_r1_t1_000_... --view strip --out strip.png
 vec --db memory.sqlite3 mcp --transport stdio
+
+# v0.2: unattended linking of every pending episode, then export resolved identities
+vec --db memory.sqlite3 process-run --run-id 1 --model openrouter/typesafe/jev-1.14 --max-cost-usd 0.50
+vec --db memory.sqlite3 export --run-id 1 --out identities.json
 ```
+
+## Unattended linking policy (v0.2, no System Two)
+
+- Episodes are processed causally (by run, then start time) against entities with **accepted** links that end before the query starts.
+- **Hard constraint:** an entity visible in the same run at the same time as the query is never a candidate.
+- Candidates are restricted to the query's dominant class (strict) and ordered most-recently-seen first (default cap 6).
+- No eligible candidates → a new entity is bootstrapped **without a model call** (`bootstrap_no_candidates`).
+- One System One call per remaining episode. Auto-accept gates (calibrated output and argmax choice required):
+  link to an existing entity at `p ≥ 0.85, margin ≥ 0.30` (false merges are costly); new entity at `p ≥ 0.60, margin ≥ 0.15`.
+- Anything else is an **abstention** (`uncertain_unlinked`): recorded in `identity_judgments`, never added to the trusted gallery.
+- `export_identities` falls back to the base tracker's own identity for abstained episodes, so abstaining never splits what the tracker joined.
+- Budget guards: `--max-decisions`, `--max-cost-usd`; stops after 5 consecutive adapter errors. Re-runs skip resolved and already-judged episodes.
 
 ## Verification
 

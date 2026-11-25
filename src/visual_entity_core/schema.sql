@@ -169,7 +169,10 @@ CREATE TABLE IF NOT EXISTS identity_judgments (
     any_match_noul          REAL,
     calibrated              INTEGER NOT NULL DEFAULT 1 CHECK (calibrated IN (0, 1)),
     policy_outcome          TEXT    NOT NULL CHECK (
-        policy_outcome IN ('proposed_link', 'new_entity_proposed', 'uncertain_unlinked')
+        policy_outcome IN (
+            'proposed_link', 'new_entity_proposed', 'uncertain_unlinked',
+            'auto_linked', 'auto_new_entity'
+        )
     ),
     latency_ms              REAL,
     input_tokens            INTEGER,

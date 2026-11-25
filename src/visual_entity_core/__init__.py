@@ -16,7 +16,13 @@ from .inspect_obs import (
     inspect_observation,
     inspect_observation_bytes,
 )
-from .pipeline import build_identity_questions, classify_episode, ingest_from_adapter
+from .pipeline import (
+    build_identity_questions,
+    classify_episode,
+    decide_episode,
+    ingest_from_adapter,
+)
+from .process import AutoLinkPolicy, RecencyRetriever, export_identities, process_runs
 from .protocols import (
     CandidateRetriever,
     DecisionModelAdapter,
@@ -45,6 +51,11 @@ from .store import (
 from .tracking import ShortBufferTracker, box_iou
 
 __all__ = [
+    "AutoLinkPolicy",
+    "RecencyRetriever",
+    "decide_episode",
+    "export_identities",
+    "process_runs",
     "CandidateRetriever",
     "DecisionModelAdapter",
     "DecisionResult",

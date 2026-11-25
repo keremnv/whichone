@@ -12,6 +12,7 @@ from .inspect_obs import encode_letterbox_data_url, load_crop_image
 from .protocols import (
     CandidateRetriever,
     DecisionModelAdapter,
+    DecisionResult,
     ExhaustiveSQLRetriever,
     PerceptionAdapter,
     PolicyConfig,
@@ -81,25 +82,22 @@ def ingest_from_adapter(
     return {"import": imp, "episodes": ep_res}
 
 
-def classify_episode(
+def decide_episode(
     conn: sqlite3.Connection,
     *,
     episode_id: str,
     decision_adapter: DecisionModelAdapter,
     retriever: CandidateRetriever | None = None,
-    policy: PolicyConfig | None = None,
     max_views: int = 2,
     max_candidates: int | None = None,
     class_filter: str | None = None,
     with_context: bool = False,
 ) -> dict[str, Any]:
-    """Classify an episode against trusted causal history using a fail-closed policy gate.
+    """Build the causal trusted gallery for an episode and ask the decision model once.
 
-    Always writes proposals with status='proposed' (never silently auto-accepted) and
-    preserves distinct raw model outputs (choice, probabilities, choice_confidence,
-    any_match_noul, calibrated) in identity_judgments.
+    Pure with respect to Layer 2: writes nothing. Raises ValueError when no trusted causal
+    candidates exist. The returned dict is consumed by a policy gate and `record_judgment`.
     """
-    eff_policy = policy or PolicyConfig()
     eff_retriever = retriever or ExhaustiveSQLRetriever()
 
     q_info, raw_gallery = build_trusted_episode_gallery(
@@ -197,16 +195,149 @@ def classify_episode(
     ranked = sorted(probs.items(), key=lambda kv: kv[1], reverse=True)
     top_slot, top_prob = ranked[0]
     second_prob = ranked[1][1] if len(ranked) >= 2 else 0.0
-    margin = top_prob - second_prob
     choice = str(decision.choice)
-    chosen_prob = probs.get(choice, 0.0)
-    choice_is_argmax = choice == top_slot
+    return {
+        "episode_id": episode_id,
+        "q_info": q_info,
+        "q_obs": q_obs,
+        "questions": questions,
+        "slot_map": slot_map,
+        "cand_ep_map": cand_ep_map,
+        "prompt_ctx": prompt_ctx,
+        "decision": decision,
+        "probs": probs,
+        "top_slot": top_slot,
+        "top_prob": top_prob,
+        "margin": top_prob - second_prob,
+        "choice": choice,
+        "chosen_prob": probs.get(choice, 0.0),
+        "choice_is_argmax": choice == top_slot,
+    }
 
-    gate_ok = (
-        (choice_is_argmax or not eff_policy.require_choice_argmax)
-        and (decision.calibrated or not eff_policy.require_calibrated)
-        and chosen_prob >= eff_policy.min_prob
-        and margin >= eff_policy.min_margin
+
+def passes_gate(
+    d: dict[str, Any],
+    *,
+    min_prob: float,
+    min_margin: float,
+    require_calibrated: bool,
+    require_choice_argmax: bool,
+) -> bool:
+    """Fail-closed threshold gate over a `decide_episode` result."""
+    return (
+        (d["choice_is_argmax"] or not require_choice_argmax)
+        and (d["decision"].calibrated or not require_calibrated)
+        and d["chosen_prob"] >= min_prob
+        and d["margin"] >= min_margin
+    )
+
+
+def record_judgment(
+    conn: sqlite3.Connection,
+    d: dict[str, Any],
+    *,
+    policy_outcome: str,
+    chosen_entity_id: str | None,
+    episode_link_id: int | None,
+    now: str,
+) -> int:
+    """Persist the raw decision and its episode context; returns judgment_id."""
+    decision: DecisionResult = d["decision"]
+    with conn:
+        jcur = conn.execute(
+            """
+            INSERT INTO identity_judgments (
+                query_track_pk, query_obs_ids_json, candidate_entities_json,
+                request_format, requested_model, returned_model, returned_provider,
+                adapter_version, choice, chosen_entity_id, probabilities_json,
+                choice_confidence, any_match_noul, calibrated, policy_outcome,
+                latency_ms, input_tokens, output_tokens, cost_usd, created_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                d["q_info"]["track_pk"],
+                json.dumps([d["q_obs"]["obs_id"]]),
+                json.dumps(d["slot_map"]),
+                decision.request_format,
+                decision.requested_model,
+                decision.returned_model,
+                decision.returned_provider,
+                decision.adapter_version,
+                d["choice"],
+                chosen_entity_id,
+                json.dumps(d["probs"]),
+                decision.choice_confidence,
+                decision.any_match_noul,
+                1 if decision.calibrated else 0,
+                policy_outcome,
+                decision.latency_ms,
+                decision.input_tokens,
+                decision.output_tokens,
+                decision.cost_usd,
+                now,
+            ),
+        )
+        judgment_id = int(jcur.lastrowid)
+        conn.execute(
+            """
+            INSERT INTO judgment_episode_context (
+                judgment_id, query_episode_id, episode_link_id,
+                candidate_episodes_json, questions_json, prompt_context_json
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                judgment_id,
+                d["episode_id"],
+                episode_link_id,
+                json.dumps(d["cand_ep_map"]),
+                json.dumps(d["questions"]),
+                json.dumps(d["prompt_ctx"]) if d["prompt_ctx"] is not None else None,
+            ),
+        )
+    return judgment_id
+
+
+def classify_episode(
+    conn: sqlite3.Connection,
+    *,
+    episode_id: str,
+    decision_adapter: DecisionModelAdapter,
+    retriever: CandidateRetriever | None = None,
+    policy: PolicyConfig | None = None,
+    max_views: int = 2,
+    max_candidates: int | None = None,
+    class_filter: str | None = None,
+    with_context: bool = False,
+) -> dict[str, Any]:
+    """Classify an episode against trusted causal history using a fail-closed policy gate.
+
+    Always writes proposals with status='proposed' (never silently auto-accepted) and
+    preserves distinct raw model outputs (choice, probabilities, choice_confidence,
+    any_match_noul, calibrated) in identity_judgments.
+    """
+    eff_policy = policy or PolicyConfig()
+    d = decide_episode(
+        conn,
+        episode_id=episode_id,
+        decision_adapter=decision_adapter,
+        retriever=retriever,
+        max_views=max_views,
+        max_candidates=max_candidates,
+        class_filter=class_filter,
+        with_context=with_context,
+    )
+    decision: DecisionResult = d["decision"]
+    choice = d["choice"]
+    chosen_prob = d["chosen_prob"]
+    margin = d["margin"]
+    slot_map = d["slot_map"]
+    q_info = d["q_info"]
+    gate_ok = passes_gate(
+        d,
+        min_prob=eff_policy.min_prob,
+        min_margin=eff_policy.min_margin,
+        require_calibrated=eff_policy.require_calibrated,
+        require_choice_argmax=eff_policy.require_choice_argmax,
     )
 
     chosen_entity_id: str | None = None
@@ -268,72 +399,29 @@ def classify_episode(
     else:
         policy_outcome = "uncertain_unlinked"
 
-    with conn:
-        jcur = conn.execute(
-            """
-            INSERT INTO identity_judgments (
-                query_track_pk, query_obs_ids_json, candidate_entities_json,
-                request_format, requested_model, returned_model, returned_provider,
-                adapter_version, choice, chosen_entity_id, probabilities_json,
-                choice_confidence, any_match_noul, calibrated, policy_outcome,
-                latency_ms, input_tokens, output_tokens, cost_usd, created_utc
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                q_info["track_pk"],
-                json.dumps([q_obs["obs_id"]]),
-                json.dumps(slot_map),
-                decision.request_format,
-                decision.requested_model,
-                decision.returned_model,
-                decision.returned_provider,
-                decision.adapter_version,
-                choice,
-                chosen_entity_id,
-                json.dumps(probs),
-                decision.choice_confidence,
-                decision.any_match_noul,
-                1 if decision.calibrated else 0,
-                policy_outcome,
-                decision.latency_ms,
-                decision.input_tokens,
-                decision.output_tokens,
-                decision.cost_usd,
-                now,
-            ),
-        )
-        judgment_id = int(jcur.lastrowid)
-        conn.execute(
-            """
-            INSERT INTO judgment_episode_context (
-                judgment_id, query_episode_id, episode_link_id,
-                candidate_episodes_json, questions_json, prompt_context_json
-            ) VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                judgment_id,
-                episode_id,
-                ep_link_id,
-                json.dumps(cand_ep_map),
-                json.dumps(questions),
-                json.dumps(prompt_ctx) if prompt_ctx is not None else None,
-            ),
-        )
+    judgment_id = record_judgment(
+        conn,
+        d,
+        policy_outcome=policy_outcome,
+        chosen_entity_id=chosen_entity_id,
+        episode_link_id=ep_link_id,
+        now=now,
+    )
 
     return {
         "judgment_id": judgment_id,
         "query_episode_id": episode_id,
-        "query_obs_id": q_obs["obs_id"],
-        "candidate_episodes": cand_ep_map,
+        "query_obs_id": d["q_obs"]["obs_id"],
+        "candidate_episodes": d["cand_ep_map"],
         "model": decision.returned_model or decision.requested_model,
         "choice": choice,
-        "choice_is_argmax": choice_is_argmax,
+        "choice_is_argmax": d["choice_is_argmax"],
         "calibrated": decision.calibrated,
         "chosen_entity_id": chosen_entity_id,
-        "probabilities": probs,
+        "probabilities": d["probs"],
         "choice_confidence": decision.choice_confidence,
         "any_match_noul": decision.any_match_noul,
-        "top_prob": round(top_prob, 4),
+        "top_prob": round(d["top_prob"], 4),
         "margin": round(margin, 4),
         "policy_outcome": policy_outcome,
         "episode_link_id": ep_link_id,

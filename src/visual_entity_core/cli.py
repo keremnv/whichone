@@ -17,6 +17,7 @@ from .inspect_obs import (
     inspect_observation,
 )
 from .pipeline import classify_episode
+from .process import AutoLinkPolicy, export_identities, process_runs
 from .protocols import PolicyConfig
 from .sql_query import (
     DEFAULT_MAX_ROWS,
@@ -105,6 +106,31 @@ def main(argv: list[str] | None = None) -> int:
     p_cls.add_argument("--min-prob", type=float, default=0.60)
     p_cls.add_argument("--min-margin", type=float, default=0.15)
     p_cls.add_argument("--require-calibrated", action="store_true")
+
+    p_proc = sub.add_parser(
+        "process-run",
+        help="Unattended System-One-only linking of every pending episode in the given runs.",
+    )
+    p_proc.add_argument("--run-id", type=int, action="append", required=True)
+    p_proc.add_argument("--model", type=str, required=True)
+    p_proc.add_argument("--mode", choices=("systemone", "vlm_structured"), default="systemone")
+    p_proc.add_argument("--env-file", type=Path, default=None)
+    p_proc.add_argument("--max-candidates", type=int, default=6)
+    p_proc.add_argument("--max-views", type=int, default=2)
+    p_proc.add_argument("--min-obs", type=int, default=3)
+    p_proc.add_argument("--link-min-prob", type=float, default=0.85)
+    p_proc.add_argument("--link-min-margin", type=float, default=0.30)
+    p_proc.add_argument("--new-min-prob", type=float, default=0.60)
+    p_proc.add_argument("--new-min-margin", type=float, default=0.15)
+    p_proc.add_argument("--allow-uncalibrated", action="store_true")
+    p_proc.add_argument("--no-class-filter", action="store_true")
+    p_proc.add_argument("--with-context", action="store_true")
+    p_proc.add_argument("--max-decisions", type=int, default=None)
+    p_proc.add_argument("--max-cost-usd", type=float, default=None)
+
+    p_exp = sub.add_parser("export", help="Export per-observation resolved identities as JSON.")
+    p_exp.add_argument("--run-id", type=int, action="append", required=True)
+    p_exp.add_argument("--out", type=Path, required=True)
 
     p_rev = sub.add_parser("review", help="Accept or reject a proposed episode link.")
     p_rev.add_argument("--link-id", type=int, required=True)
@@ -228,6 +254,49 @@ def main(argv: list[str] | None = None) -> int:
                     with_context=args.with_context,
                 )
                 print(json.dumps(res, indent=2))
+                return 0
+            finally:
+                conn.close()
+        if args.cmd == "process-run":
+            from .adapters.litellm_decision import LiteLLMDecisionAdapter
+
+            adapter = LiteLLMDecisionAdapter(
+                model=args.model, mode=args.mode, env_file=args.env_file
+            )
+            policy = AutoLinkPolicy(
+                link_min_prob=args.link_min_prob,
+                link_min_margin=args.link_min_margin,
+                new_min_prob=args.new_min_prob,
+                new_min_margin=args.new_min_margin,
+                require_calibrated=not args.allow_uncalibrated,
+            )
+            conn = open_db(args.db)
+            try:
+                res = process_runs(
+                    conn,
+                    run_ids=args.run_id,
+                    decision_adapter=adapter,
+                    policy=policy,
+                    max_candidates=args.max_candidates,
+                    max_views=args.max_views,
+                    min_obs=args.min_obs,
+                    use_class_filter=not args.no_class_filter,
+                    with_context=args.with_context,
+                    max_decisions=args.max_decisions,
+                    max_cost_usd=args.max_cost_usd,
+                )
+                print(json.dumps(res, indent=2))
+                return 0
+            finally:
+                conn.close()
+        if args.cmd == "export":
+            conn = open_db(args.db)
+            try:
+                rows = export_identities(conn, args.run_id)
+                args.out.parent.mkdir(parents=True, exist_ok=True)
+                args.out.write_text(json.dumps(rows), encoding="utf-8")
+                n_ids = len({r["identity"] for r in rows})
+                print(json.dumps({"out": str(args.out), "rows": len(rows), "identities": n_ids}))
                 return 0
             finally:
                 conn.close()

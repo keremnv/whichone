@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from visual_entity_core import (
+from whichone import (
     ReadOnlyQueryError,
     compare_observations,
     derive_episodes_for_run,

@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from PIL import Image
 
-from visual_entity_core import (
+from whichone import (
     CandidateEvidence,
     ContextEvidence,
     DecisionResult,
@@ -30,8 +30,8 @@ from visual_entity_core import (
     run_identity_query_variants,
     seed_entity_from_episode,
 )
-from visual_entity_core.adapters import litellm_decision, yoloe_adapter
-from visual_entity_core.cli import main
+from whichone.adapters import litellm_decision, yoloe_adapter
+from whichone.cli import main
 
 
 class RecordingDecision:

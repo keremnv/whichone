@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from visual_entity_core import (
+from whichone import (
     ShortBufferTracker,
     apply_extension,
     compute_episode_motion_diagnostics,

@@ -10,7 +10,7 @@ from typing import Any
 
 from PIL import Image
 
-from visual_entity_core import (
+from whichone import (
     DecisionResult,
     PolicyConfig,
     RemotePerceptionAdapter,
@@ -22,7 +22,7 @@ from visual_entity_core import (
     init_db,
     seed_entity_from_episode,
 )
-from visual_entity_core.adapters.litellm_decision import _extract_json_object
+from whichone.adapters.litellm_decision import _extract_json_object
 
 
 class _MockRemoteServer:

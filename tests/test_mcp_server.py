@@ -11,14 +11,14 @@ from typing import Any
 
 from PIL import Image
 
-from visual_entity_core import (
+from whichone import (
     DecisionResult,
     derive_episodes_for_run,
     import_records,
     init_db,
     seed_entity_from_episode,
 )
-from visual_entity_core.mcp_server import create_mcp_server
+from whichone.mcp_server import create_mcp_server
 
 
 def _unwrap_content(res: Any) -> list[Any]:

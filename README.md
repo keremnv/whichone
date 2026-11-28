@@ -1,19 +1,30 @@
-# visual-entity-core
+# whichone
 
-*Persistent, auditable object identity for AI agents, on plain SQLite.* (Working name.)
+**Is this the same object I saw before?** whichone answers that across video and photos: after the object left the
+frame, after it was folded or opened, even with a look-alike right next to it. When it can't tell, it says so
+instead of guessing.
 
-Trackers lose an object when it leaves the frame or changes appearance. Embedding search confuses look-alikes and
-never says "it isn't here". This library turns tracker output into **persistent object identities** that an agent
-(or an ordinary program) can search, steer, and audit:
+![Which one is the T-shirt that was folded?](docs/fold_demo.png)
 
-- **Observations stay immutable; identity is a revisable hypothesis.** Every identity decision is recorded with the
-  model's probabilities, the exact images and text it saw, and the policy that accepted or rejected it.
-- **A visual decision model judges "same object or not", with a real "none" option and abstention.** A fail-closed
-  gate turns confident answers into links and leaves the rest unlinked.
-- **The caller can program each decision:** which candidates, which crops, and what text goes with them. Core
-  records it all, and can re-run the same decision with different text on identical images to show what a claim
-  changed.
-- **Agents get read-only SQL, image inspection, and identity queries** through a CLI, Python, or MCP.
+*A T-shirt is folded off camera. A standard tracker loses it, photo search picks the wrong shirt, and whichone picks
+the right one but marks itself unsure until an activity log confirms the fold. Frames from DeepMind's Perception
+Test (video_5521, CC BY 4.0); every answer is read from recorded results.*
+
+**You give it** the boxes from any object detector or tracker, plus the video or photos.
+**You get back:**
+
+- a stable ID for each physical object, across gaps and appearance changes;
+- a record of every "same object or not?" decision: what was compared, how confident the model was, and why it was
+  accepted or left open;
+- tools an AI agent (or a script) can use to ask *where is it, is this the same one, what are you unsure about*,
+  and to add what it knows (for example "someone folded a shirt here") to a decision.
+
+Under the hood it is plain SQLite plus a visual decision model (such as Jev) that compares a new sighting with the
+known objects and can answer "none of these".
+
+**Why not just a tracker or image search?** Trackers forget an object once it leaves the frame or changes shape.
+Image search always returns its closest match, even a look-alike, and never says "it isn't here". The results below
+measure both against whichone.
 
 ## What we found
 
@@ -33,7 +44,7 @@ model, not from appearance similarity.
 
 **2. The decision model weighs what the caller says against what it sees** (70 look-alike product trials,
 jev-1.14). Claims the images contradict are rejected. Claims the images cannot check move the decision in whichever
-direction they point: a true stock record raised p(correct) by +0.10, a false one lowered it by 0.07. Core's strict
+direction they point: a true stock record raised p(correct) by +0.10, a false one lowered it by 0.07. The strict
 default gate kept wrong links at 0–2 either way.
 
 **3. It recognises objects after they change, where tracking and embeddings fail** (55 real Perception Test videos,
@@ -45,10 +56,6 @@ the change itself cut out):
 | DINOv2 embedding search (top match) | 9 | 40 |
 | Decision model, images only (top choice) | **15** | **47** |
 
-![Which one is the T-shirt that was folded?](docs/fold_demo.png)
-
-*Frames from DeepMind's Perception Test (video_5521, CC BY 4.0). Every answer is read from recorded results.*
-
 The open problem: telling "my shirt, folded" from "the other shirt" when mine is not in view. Rejection of
 look-alikes is the weak spot for every method we tried.
 
@@ -56,17 +63,17 @@ look-alikes is the weak spot for every method we tried.
 
 ```bash
 pip install -e ".[dev,mcp,decision]"
-vec --db memory.sqlite3 init
-vec --db memory.sqlite3 ingest --records records.json --media video.mp4   # any tracker's output
-vec --db memory.sqlite3 sql --sql "SELECT * FROM v_episode_summary LIMIT 10"
-vec --db memory.sqlite3 inspect --episode <episode_id> --view strip --out strip.png
+whichone --db memory.sqlite3 init
+whichone --db memory.sqlite3 ingest --records records.json --media video.mp4   # any tracker's output
+whichone --db memory.sqlite3 sql --sql "SELECT * FROM v_episode_summary LIMIT 10"
+whichone --db memory.sqlite3 inspect --episode <episode_id> --view strip --out strip.png
 
 # Link every pending episode unattended (strict gate, abstentions stay unlinked)
-vec --db memory.sqlite3 process-run --run-id 1 --model openrouter/typesafe/jev-1.14 --max-cost-usd 0.50
-vec --db memory.sqlite3 export --run-id 1 --out identities.json
+whichone --db memory.sqlite3 process-run --run-id 1 --model openrouter/typesafe/jev-1.14 --max-cost-usd 0.50
+whichone --db memory.sqlite3 export --run-id 1 --out identities.json
 
 # Agent access
-vec --db memory.sqlite3 mcp --transport stdio --identity-model openrouter/typesafe/jev-1.14
+whichone --db memory.sqlite3 mcp --transport stdio --identity-model openrouter/typesafe/jev-1.14
 ```
 
 ## How it works
@@ -102,8 +109,8 @@ controls the candidates, the crops shown for each, and any context:
 ```
 
 ```bash
-vec --db memory.sqlite3 query-identity --request query.json --model "$DECISION_MODEL"
-vec --db memory.sqlite3 apply-identity-match --judgment-id 42   # applying is a separate, explicit step
+whichone --db memory.sqlite3 query-identity --request query.json --model "$DECISION_MODEL"
+whichone --db memory.sqlite3 apply-identity-match --judgment-id 42   # applying is a separate, explicit step
 ```
 
 - Historical evidence must come from accepted episodes that precede the query; entities visible at the same time
@@ -114,8 +121,8 @@ vec --db memory.sqlite3 apply-identity-match --judgment-id 42   # applying is a 
 candidate order, recorded image hashes), which is how the findings above were measured:
 
 ```bash
-vec --db memory.sqlite3 query-identity-variants --request query.json --variants variants.json --model "$DECISION_MODEL"
-vec --db memory.sqlite3 sql --sql "SELECT variant_label, choice, probabilities_json FROM v_identity_query_variants"
+whichone --db memory.sqlite3 query-identity-variants --request query.json --variants variants.json --model "$DECISION_MODEL"
+whichone --db memory.sqlite3 sql --sql "SELECT variant_label, choice, probabilities_json FROM v_identity_query_variants"
 ```
 
 ## Unattended linking policy

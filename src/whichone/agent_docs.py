@@ -35,7 +35,7 @@ AGENT_INSTRUCTIONS = """# Operating Rules for Visual-Entity Memory Agents
    `episode_link_id`, `judgment_id`, frame/timestamp ranges).
 """
 
-SCHEMA_SUMMARY = """# visual-entity-core v1 Schema Summary
+SCHEMA_SUMMARY = """# whichone v1 Schema Summary
 
 - Layer 1 (Observed, immutable):
   - runs(run_id, source_json_path, media_kind, media_name, media_path, media_width,

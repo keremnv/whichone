@@ -27,7 +27,7 @@ def open_db(db_path: Path) -> sqlite3.Connection:
 
 
 def init_db(db_path: Path, *, reset: bool = False) -> sqlite3.Connection:
-    """Initialize a visual-entity-core v1 SQLite database idempotently."""
+    """Initialize a whichone v1 SQLite database idempotently."""
     if reset and db_path.exists():
         db_path.unlink()
     conn = open_db(db_path)

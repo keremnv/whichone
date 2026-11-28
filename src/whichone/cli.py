@@ -1,4 +1,4 @@
-"""Direct low-level CLI (`vec`) for visual-entity-core."""
+"""Direct low-level CLI (`whichone`) for whichone."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ from .store import (
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
-        prog="vec",
+        prog="whichone",
         description="Direct CLI for source-grounded, revisable persistent visual-entity memory.",
     )
     p.add_argument("--db", type=Path, required=True, help="Path to SQLite visual-memory database.")

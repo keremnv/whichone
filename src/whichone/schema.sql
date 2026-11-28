@@ -1,4 +1,4 @@
--- visual-entity-core v1 SQLite schema.
+-- whichone v1 SQLite schema.
 --
 -- Three strictly separated epistemic layers:
 --   Layer 1   (OBSERVED, immutable) : runs, native_tracks, observations

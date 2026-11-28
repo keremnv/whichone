@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "visual-entity-core"
+name = "whichone"
 version = "0.1.0"
-description = "Source-grounded, revisable persistent visual-entity memory over SQLite with read-only SQL, targeted pixel inspection, and optional MCP/LiteLLM/YOLOE extras."
+description = "Is this the same object I saw before? Persistent, auditable object identity across video and photos, for AI agents, on SQLite."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
@@ -31,13 +31,13 @@ dev = [
 ]
 
 [project.scripts]
-vec = "visual_entity_core.cli:main"
+whichone = "whichone.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-visual_entity_core = ["schema.sql"]
+whichone = ["schema.sql"]
 
 [tool.ruff]
 line-length = 100

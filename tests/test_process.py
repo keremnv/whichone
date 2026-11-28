@@ -7,7 +7,7 @@ from typing import Any
 
 from PIL import Image
 
-from visual_entity_core import (
+from whichone import (
     AutoLinkPolicy,
     DecisionResult,
     derive_episodes_for_run,

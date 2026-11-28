@@ -8,6 +8,17 @@ from .episodes import (
     derive_episodes_for_run,
     select_distinct_episode_obs,
 )
+from .identity_query import (
+    CandidateEvidence,
+    ContextEvidence,
+    IdentityQuery,
+    IdentityQueryPolicy,
+    QueryVariant,
+    apply_identity_query,
+    pin_identity_query,
+    run_identity_query,
+    run_identity_query_variants,
+)
 from .inspect_obs import (
     InspectError,
     compare_observations,
@@ -57,6 +68,10 @@ __all__ = [
     "export_identities",
     "process_runs",
     "CandidateRetriever",
+    "CandidateEvidence",
+    "ContextEvidence",
+    "IdentityQuery",
+    "IdentityQueryPolicy",
     "DecisionModelAdapter",
     "DecisionResult",
     "ExhaustiveSQLRetriever",
@@ -67,6 +82,7 @@ __all__ = [
     "RemotePerceptionAdapter",
     "ShortBufferTracker",
     "apply_extension",
+    "apply_identity_query",
     "box_iou",
     "build_identity_questions",
     "build_trusted_episode_gallery",
@@ -88,6 +104,10 @@ __all__ = [
     "open_db",
     "open_strict_readonly",
     "review_episode_link",
+    "pin_identity_query",
+    "QueryVariant",
+    "run_identity_query",
+    "run_identity_query_variants",
     "seed_entity_from_episode",
     "select_distinct_episode_obs",
 ]

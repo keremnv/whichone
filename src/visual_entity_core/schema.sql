@@ -431,3 +431,33 @@ JOIN judgment_episode_context jc ON jc.judgment_id = j.judgment_id
 JOIN appearance_episodes ep ON ep.episode_id = jc.query_episode_id
 JOIN runs r ON r.run_id = ep.run_id
 LEFT JOIN entity_episode_links l ON l.episode_link_id = jc.episode_link_id;
+
+-- Paired identity-query arms: one row per judgment that run_identity_query_variants tagged.
+-- Arms of one group share the query crop, candidate crops and candidate order; compare
+-- input_image_sha256 across a group to confirm the pixels were identical.
+CREATE VIEW IF NOT EXISTS v_identity_query_variants AS
+SELECT
+    json_extract(jc.prompt_context_json, '$.identity_query.variant.group_id') AS variant_group,
+    json_extract(jc.prompt_context_json, '$.identity_query.variant.label') AS variant_label,
+    j.judgment_id,
+    jc.query_episode_id,
+    json_extract(j.query_obs_ids_json, '$[0]') AS query_obs_id,
+    j.candidate_entities_json,
+    j.requested_model,
+    j.returned_model,
+    j.calibrated,
+    j.choice,
+    j.chosen_entity_id,
+    j.probabilities_json,
+    json_extract(jc.prompt_context_json, '$.identity_query.outcome') AS query_outcome,
+    json_extract(jc.prompt_context_json, '$.identity_query.model_context') AS model_context,
+    json_extract(jc.prompt_context_json, '$.identity_query.input_image_sha256')
+        AS input_image_sha256,
+    jc.episode_link_id,
+    j.cost_usd,
+    j.latency_ms,
+    j.created_utc
+FROM identity_judgments j
+JOIN judgment_episode_context jc ON jc.judgment_id = j.judgment_id
+WHERE json_valid(jc.prompt_context_json)
+  AND json_extract(jc.prompt_context_json, '$.identity_query.variant.group_id') IS NOT NULL;

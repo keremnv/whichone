@@ -26,7 +26,7 @@ from typing import Any
 from .episodes import build_trusted_episode_gallery
 from .pipeline import decide_episode, passes_gate, record_judgment
 from .protocols import CandidateRetriever, DecisionModelAdapter
-from .store import next_entity_id, utc_now
+from .store import episode_has_accepted_link, next_entity_id, utc_now
 
 AUTO_OUTCOMES = ("auto_linked", "auto_new_entity")
 
@@ -148,7 +148,10 @@ def _pending_episodes(
         ""
         if retry_abstained
         else "AND NOT EXISTS (SELECT 1 FROM judgment_episode_context jc "
-        "WHERE jc.query_episode_id = ep.episode_id)"
+        "WHERE jc.query_episode_id = ep.episode_id "
+        "AND CASE WHEN json_valid(jc.prompt_context_json) "
+        "THEN json_extract(jc.prompt_context_json, '$.identity_query.version') IS NULL "
+        "ELSE 1 END)"
     )
     return conn.execute(
         f"""
@@ -246,8 +249,13 @@ def process_runs(
         )
         if not eligible:
             with conn:
-                _new_entity(conn, episode_id, label, "bootstrap_no_candidates", None)
-            counts["bootstrap_new_entity"] += 1
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                if episode_has_accepted_link(conn, episode_id):
+                    counts["already_resolved"] += 1
+                else:
+                    _new_entity(conn, episode_id, label, "bootstrap_no_candidates", None)
+                    counts["bootstrap_new_entity"] += 1
             continue
 
         try:
@@ -285,7 +293,21 @@ def process_runs(
         ):
             outcome = "auto_linked"
             entity_id = d["slot_map"][choice]["entity_id"]
-            with conn:
+        elif choice == "none" and passes_gate(
+            d, min_prob=pol.new_min_prob, min_margin=pol.new_min_margin, **gate
+        ):
+            outcome = "auto_new_entity"
+        else:
+            outcome = "uncertain_unlinked"
+
+        with conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            # Another caller may have applied an identity while the model was running.
+            if episode_has_accepted_link(conn, episode_id):
+                outcome = "already_resolved"
+                entity_id = None
+            elif outcome == "auto_linked":
                 cur = conn.execute(
                     """
                     INSERT INTO entity_episode_links (
@@ -302,24 +324,18 @@ def process_runs(
                     ),
                 )
                 link_id = int(cur.lastrowid)
-        elif choice == "none" and passes_gate(
-            d, min_prob=pol.new_min_prob, min_margin=pol.new_min_margin, **gate
-        ):
-            outcome = "auto_new_entity"
-            with conn:
+            elif outcome == "auto_new_entity":
                 entity_id, link_id = _new_entity(
                     conn, episode_id, label, "system_one_auto_new", d["chosen_prob"]
                 )
-        else:
-            outcome = "uncertain_unlinked"
-        record_judgment(
-            conn,
-            d,
-            policy_outcome=outcome,
-            chosen_entity_id=entity_id,
-            episode_link_id=link_id,
-            now=now,
-        )
+            record_judgment(
+                conn,
+                d,
+                policy_outcome="uncertain_unlinked" if outcome == "already_resolved" else outcome,
+                chosen_entity_id=entity_id,
+                episode_link_id=link_id,
+                now=now,
+            )
         counts[outcome] += 1
         if progress is not None:
             progress(idx + 1, len(pending), episode_id, outcome, spent)

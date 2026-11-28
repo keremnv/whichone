@@ -12,6 +12,7 @@ from typing import Any
 from PIL import Image
 
 from visual_entity_core import (
+    DecisionResult,
     derive_episodes_for_run,
     import_records,
     init_db,
@@ -149,5 +150,54 @@ def test_mcp_server_opt_in_review_tool(tmp_path: Path) -> None:
         )
         data = json.loads(items[0].text)
         assert data["new_status"] == "accepted"
+
+    asyncio.run(_run())
+
+
+def test_mcp_identity_query_and_apply(tmp_path: Path) -> None:
+    db, _, query_episode, _ = _fixture_db(tmp_path)
+
+    class LocalDecision:
+        calibrated = False
+
+        def decide(self, **kwargs: Any) -> DecisionResult:
+            assert "elapsed_s" in kwargs["query_context"]
+            return DecisionResult(
+                choice="entity_1",
+                probabilities={"entity_1": 0.96, "none": 0.04},
+                calibrated=self.calibrated,
+                requested_model="local-mcp-test",
+            )
+
+    adapter = LocalDecision()
+    query_only = create_mcp_server(db, decision_adapter=adapter)
+    with_apply = create_mcp_server(db, decision_adapter=adapter, allow_identity_apply=True)
+
+    async def _run() -> None:
+        assert "apply_identity_match" not in {tool.name for tool in await query_only.list_tools()}
+        params = {
+            "request": {
+                "episode_id": query_episode,
+                "candidates": [{"entity_id": "ent_001", "obs_ids": [1]}],
+                "context_fields": ["time"],
+                "policy": {"min_prob": 0.90},
+            }
+        }
+        first = _unwrap_content(await query_only.call_tool("query_identity", params))
+        assert json.loads(first[0].text)["outcome"] == "abstained"
+
+        adapter.calibrated = True
+        second = _unwrap_content(await with_apply.call_tool("query_identity", params))
+        judgment_id = json.loads(second[0].text)["judgment_id"]
+        applied = _unwrap_content(
+            await with_apply.call_tool("apply_identity_match", {"judgment_id": judgment_id})
+        )
+        assert json.loads(applied[0].text)["entity_id"] == "ent_001"
+
+        sql = (
+            f"SELECT entity_id FROM v_entity_trusted_timeline WHERE episode_id = '{query_episode}'"
+        )
+        result = _unwrap_content(await with_apply.call_tool("run_sql_query", {"sql": sql}))
+        assert json.loads(result[0].text)["rows"] == [{"entity_id": "ent_001"}]
 
     asyncio.run(_run())

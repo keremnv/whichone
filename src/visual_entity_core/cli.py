@@ -4,11 +4,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
+from contextlib import closing
 from pathlib import Path
 
 from .agent_docs import AGENT_INSTRUCTIONS, SCHEMA_SUMMARY
 from .episodes import derive_episodes_for_run
+from .identity_query import (
+    IdentityQuery,
+    QueryVariant,
+    apply_identity_query,
+    run_identity_query,
+    run_identity_query_variants,
+)
 from .inspect_obs import (
     DEFAULT_PAD_FRAC,
     DEFAULT_TILE_SIZE,
@@ -16,7 +25,7 @@ from .inspect_obs import (
     compare_observations,
     inspect_observation,
 )
-from .pipeline import classify_episode
+from .pipeline import classify_episode, ingest_from_adapter
 from .process import AutoLinkPolicy, export_identities, process_runs
 from .protocols import PolicyConfig
 from .sql_query import (
@@ -54,6 +63,14 @@ def main(argv: list[str] | None = None) -> int:
     p_ing.add_argument("--media", type=Path, default=None)
     p_ing.add_argument("--no-episodes", action="store_true")
     p_ing.add_argument("--gap-seconds", type=float, default=1.5)
+
+    p_video = sub.add_parser("ingest-video", help="Track and ingest a local video using YOLOE.")
+    p_video.add_argument("--media", type=Path, required=True)
+    p_video.add_argument("--weights", type=Path, required=True)
+    p_video.add_argument("--out-records", type=Path, required=True)
+    p_video.add_argument("--prompt", default=None)
+    p_video.add_argument("--conf", type=float, default=0.25)
+    p_video.add_argument("--gap-seconds", type=float, default=1.5)
 
     p_der = sub.add_parser("derive-episodes", help="Derive appearance episodes for a run.")
     p_der.add_argument("--run-id", type=int, required=True)
@@ -107,6 +124,33 @@ def main(argv: list[str] | None = None) -> int:
     p_cls.add_argument("--min-margin", type=float, default=0.15)
     p_cls.add_argument("--require-calibrated", action="store_true")
 
+    p_query = sub.add_parser(
+        "query-identity", help="Judge an episode from an identity query JSON file."
+    )
+    p_query.add_argument("--request", type=Path, required=True)
+    p_query.add_argument("--model", required=True)
+    p_query.add_argument("--mode", choices=("systemone", "vlm_structured"), default="systemone")
+    p_query.add_argument("--env-file", type=Path, default=None)
+
+    p_variants = sub.add_parser(
+        "query-identity-variants",
+        help="Judge one identity query under several evidence variants with identical images.",
+    )
+    p_variants.add_argument("--request", type=Path, required=True)
+    p_variants.add_argument(
+        "--variants",
+        type=Path,
+        required=True,
+        help='JSON list of {"label": ..., "evidence": [...]} arms.',
+    )
+    p_variants.add_argument("--group-id", default=None)
+    p_variants.add_argument("--model", required=True)
+    p_variants.add_argument("--mode", choices=("systemone", "vlm_structured"), default="systemone")
+    p_variants.add_argument("--env-file", type=Path, default=None)
+
+    p_apply = sub.add_parser("apply-identity-match", help="Apply a recorded identity-query match.")
+    p_apply.add_argument("--judgment-id", type=int, required=True)
+
     p_proc = sub.add_parser(
         "process-run",
         help="Unattended System-One-only linking of every pending episode in the given runs.",
@@ -143,6 +187,12 @@ def main(argv: list[str] | None = None) -> int:
     p_mcp.add_argument("--host", type=str, default="127.0.0.1")
     p_mcp.add_argument("--port", type=int, default=8000)
     p_mcp.add_argument("--allow-review", action="store_true")
+    p_mcp.add_argument("--identity-model", help="Enable identity queries with this model.")
+    p_mcp.add_argument(
+        "--identity-mode", choices=("systemone", "vlm_structured"), default="systemone"
+    )
+    p_mcp.add_argument("--identity-env-file", type=Path, default=None)
+    p_mcp.add_argument("--allow-identity-apply", action="store_true")
 
     args = p.parse_args(argv)
     try:
@@ -164,6 +214,32 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             finally:
                 conn.close()
+        if args.cmd == "ingest-video":
+            from .adapters.yoloe_adapter import YOLOEAdapter
+
+            for path in (args.media, args.weights):
+                if not path.is_file():
+                    raise ValueError(f"Input file not found: {path}")
+                if path.resolve() == args.db.resolve():
+                    raise ValueError("Choose a database path distinct from the input files.")
+            if args.out_records.exists() or args.out_records.resolve() == args.db.resolve():
+                raise ValueError("Choose a new output path for the tracker records.")
+            if not 0 <= args.conf <= 1:
+                raise ValueError("--conf must be a number between 0 and 1.")
+            if not math.isfinite(args.gap_seconds) or args.gap_seconds <= 0:
+                raise ValueError("--gap-seconds must be a positive finite number.")
+            with closing(init_db(args.db)) as conn:
+                res = ingest_from_adapter(
+                    conn,
+                    adapter=YOLOEAdapter(weights_path=args.weights),
+                    media_path=args.media,
+                    out_records_json=args.out_records,
+                    prompt=args.prompt,
+                    conf=args.conf,
+                    gap_seconds=args.gap_seconds,
+                )
+            print(json.dumps(res, indent=2))
+            return 0
         if args.cmd == "derive-episodes":
             conn = open_db(args.db)
             try:
@@ -257,6 +333,43 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             finally:
                 conn.close()
+        if args.cmd == "query-identity-variants":
+            if not args.db.is_file():
+                raise ValueError("Initialize the visual-entity database first.")
+            from .adapters.litellm_decision import LiteLLMDecisionAdapter
+
+            request = IdentityQuery.from_dict(json.loads(args.request.read_text(encoding="utf-8")))
+            raw_variants = json.loads(args.variants.read_text(encoding="utf-8"))
+            if not isinstance(raw_variants, list):
+                raise ValueError("The variants file must contain a JSON list.")
+            variants = [QueryVariant.from_dict(item) for item in raw_variants]
+            adapter = LiteLLMDecisionAdapter(
+                model=args.model, mode=args.mode, env_file=args.env_file
+            )
+            with closing(open_db(args.db)) as conn:
+                res = run_identity_query_variants(
+                    conn, request, variants, decision_adapter=adapter, group_id=args.group_id
+                )
+            print(json.dumps(res, indent=2))
+            return 0
+        if args.cmd in ("query-identity", "apply-identity-match"):
+            if not args.db.is_file():
+                raise ValueError("Initialize the visual-entity database first.")
+            with closing(open_db(args.db)) as conn:
+                if args.cmd == "query-identity":
+                    from .adapters.litellm_decision import LiteLLMDecisionAdapter
+
+                    request = IdentityQuery.from_dict(
+                        json.loads(args.request.read_text(encoding="utf-8"))
+                    )
+                    adapter = LiteLLMDecisionAdapter(
+                        model=args.model, mode=args.mode, env_file=args.env_file
+                    )
+                    res = run_identity_query(conn, request, decision_adapter=adapter)
+                else:
+                    res = apply_identity_query(conn, args.judgment_id)
+            print(json.dumps(res, indent=2))
+            return 0
         if args.cmd == "process-run":
             from .adapters.litellm_decision import LiteLLMDecisionAdapter
 
@@ -315,15 +428,28 @@ def main(argv: list[str] | None = None) -> int:
             finally:
                 conn.close()
         if args.cmd == "mcp":
+            from .adapters.litellm_decision import LiteLLMDecisionAdapter
             from .mcp_server import create_mcp_server
 
-            server = create_mcp_server(args.db, allow_review=args.allow_review)
+            adapter = None
+            if args.identity_model:
+                adapter = LiteLLMDecisionAdapter(
+                    model=args.identity_model,
+                    mode=args.identity_mode,
+                    env_file=args.identity_env_file,
+                )
+            server = create_mcp_server(
+                args.db,
+                allow_review=args.allow_review,
+                decision_adapter=adapter,
+                allow_identity_apply=args.allow_identity_apply,
+            )
             if args.transport == "streamable-http":
                 server.run(transport="streamable-http", host=args.host, port=args.port)
             else:
                 server.run(transport="stdio")
             return 0
-    except (ReadOnlyQueryError, InspectError, ValueError, RuntimeError) as exc:
+    except (ReadOnlyQueryError, InspectError, ValueError, RuntimeError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     return 0

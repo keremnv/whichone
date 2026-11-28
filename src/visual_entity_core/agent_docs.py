@@ -51,7 +51,7 @@ SCHEMA_SUMMARY = """# visual-entity-core v1 Schema Summary
   - episode_observations(episode_id, obs_id)
   - Views: v_episode_summary, v_native_track_episodes, v_entity_trusted_timeline,
            v_episode_gaps, v_episode_concurrent_overlaps, v_episode_spatial_contacts,
-           v_episode_judgments_audit
+           v_episode_judgments_audit, v_identity_query_variants
 - Layer 2 (Revisable hypotheses & judgments):
   - entities(entity_id, label, notes, created_utc)
   - entity_episode_links(episode_link_id, entity_id, episode_id, status, confidence, source,

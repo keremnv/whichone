@@ -351,6 +351,16 @@ def next_entity_id(conn: sqlite3.Connection, prefix: str = "ent") -> str:
         n += 1
 
 
+def episode_has_accepted_link(conn: sqlite3.Connection, episode_id: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM entity_episode_links WHERE episode_id = ? AND status = 'accepted'",
+            (episode_id,),
+        ).fetchone()
+        is not None
+    )
+
+
 def seed_entity_from_episode(
     conn: sqlite3.Connection,
     *,

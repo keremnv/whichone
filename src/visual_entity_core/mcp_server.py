@@ -7,23 +7,26 @@ Security defaults:
     `PRAGMA query_only=ON`, SQLite authorizer whitelist, row/timeout caps).
   - Visual tools enforce hard tile/panel/format caps and return native MCP ImageContent
     alongside compact provenance JSON.
-  - Mutating review (`review_link`) is disabled unless explicitly enabled via
-    `allow_review=True` (`--allow-review`).
+  - Identity queries require a configured decision adapter. Applying them and
+    reviewing links require separate opt-ins.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 from .agent_docs import AGENT_INSTRUCTIONS, SCHEMA_SUMMARY
+from .identity_query import IdentityQuery, apply_identity_query, run_identity_query
 from .inspect_obs import (
     InspectError,
     compare_observations_bytes,
     inspect_observation_bytes,
 )
+from .protocols import DecisionModelAdapter
 from .sql_query import ReadOnlyQueryError, execute_readonly_sql, inspect_schema
 from .store import open_db, review_episode_link
 
@@ -36,26 +39,39 @@ def create_mcp_server(
     db_path: Path,
     *,
     allow_review: bool = False,
+    decision_adapter: DecisionModelAdapter | None = None,
+    allow_identity_apply: bool = False,
     server_name: str = "visual-entity-memory",
 ) -> Any:
     """Create a configured MCPServer (mcp 2.x) or FastMCP (mcp 1.x) bound to db_path."""
+    instructions = AGENT_INSTRUCTIONS
+    if decision_adapter is not None:
+        instructions += (
+            "\nUse query_identity to judge one episode against historical candidates. "
+            "Use observation IDs from SQL or visual inspection to reference evidence. "
+            "A match is a recorded judgment; no_match is scoped to the candidates shown. "
+            "The recorded request is in judgment_episode_context.prompt_context_json.\n"
+        )
+    if allow_identity_apply:
+        instructions += (
+            "\nUse apply_identity_match with a matching query's judgment ID to apply the link. "
+            "Inspect the accepted identity in v_entity_trusted_timeline.\n"
+        )
+
     try:
         from mcp.server.mcpserver import MCPServer as _ServerCls
-
-        mcp = _ServerCls(server_name, instructions=AGENT_INSTRUCTIONS)
     except ImportError:
         from mcp.server.fastmcp import FastMCP as _ServerCls
 
-        mcp = _ServerCls(server_name)
-
     from mcp.types import ImageContent, TextContent
 
+    mcp = _ServerCls(server_name, instructions=instructions)
     resolved_db = db_path.resolve()
 
     @mcp.tool()
     def get_agent_instructions() -> str:
         """Return epistemic operating rules and schema summary for investigating this visual DB."""
-        return f"{AGENT_INSTRUCTIONS}\n\n{SCHEMA_SUMMARY}"
+        return f"{instructions}\n\n{SCHEMA_SUMMARY}"
 
     @mcp.tool()
     def get_schema() -> str:
@@ -143,6 +159,28 @@ def create_mcp_server(
             ]
         except (InspectError, ReadOnlyQueryError) as exc:
             return [TextContent(type="text", text=json.dumps({"error": str(exc)}))]
+
+    if decision_adapter is not None:
+
+        @mcp.tool()
+        def query_identity(request: IdentityQuery) -> str:
+            """Judge one episode using selected historical evidence and record the result."""
+            if not resolved_db.is_file():
+                raise ValueError("Initialize the visual-entity database first.")
+            with closing(open_db(resolved_db)) as conn:
+                result = run_identity_query(conn, request, decision_adapter=decision_adapter)
+            return json.dumps(result, indent=2)
+
+    if allow_identity_apply:
+
+        @mcp.tool()
+        def apply_identity_match(judgment_id: int) -> str:
+            """Apply a recorded identity-query match to the trusted entity timeline."""
+            if not resolved_db.is_file():
+                raise ValueError("Initialize the visual-entity database first.")
+            with closing(open_db(resolved_db)) as conn:
+                result = apply_identity_query(conn, judgment_id)
+            return json.dumps(result, indent=2)
 
     if allow_review:
 

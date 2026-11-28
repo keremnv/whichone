@@ -116,26 +116,9 @@ def decide_episode(
         )
 
     q_obs = q_info["representative_obs"]
-    questions = build_identity_questions(len(gallery))
-
-    slot_map: dict[str, dict[str, Any]] = {}
-    cand_ep_map: dict[str, dict[str, Any]] = {}
-    for si, cand in enumerate(gallery, 1):
-        slot_key = f"entity_{si}"
-        slot_map[slot_key] = {
-            "entity_id": cand["entity_id"],
-            "obs_ids": [o["obs_id"] for o in cand["selected_obs"]],
-            "frames": [o["frame_index"] for o in cand["selected_obs"]],
-        }
-        cand_ep_map[slot_key] = {
-            "entity_id": cand["entity_id"],
-            "episode_ids": cand["episode_ids"],
-            "obs_ids": [o["obs_id"] for o in cand["selected_obs"]],
-            "frames": [o["frame_index"] for o in cand["selected_obs"]],
-        }
-
     prompt_ctx: dict[str, Any] | None = None
     query_ctx_text: str | None = None
+    candidate_labels: dict[str, str] = {}
     if with_context:
         ctx_entries: dict[str, Any] = {}
         for si, cand in enumerate(gallery, 1):
@@ -149,6 +132,11 @@ def decide_episode(
                 "last_center_norm": last_o["center_norm"],
                 "prior_obs_count": len(cand["all_past_obs"]),
             }
+            candidate_labels[f"entity_{si}"] = (
+                f"Historical Entity {si} "
+                f"[last_seen={last_o['timestamp_s']}, gap={gap_s}s, "
+                f"zone={last_o['zone']}, center={last_o['center_norm']}]"
+            )
         prompt_ctx = {
             "query": {
                 "episode_id": episode_id,
@@ -163,30 +151,56 @@ def decide_episode(
             f"zone={q_obs['zone']}, center={q_obs['center_norm']}."
         )
 
+    return _judge_gallery(
+        q_info,
+        q_obs,
+        gallery,
+        decision_adapter,
+        query_context=query_ctx_text,
+        prompt_context=prompt_ctx,
+        candidate_labels=candidate_labels,
+    )
+
+
+def _judge_gallery(
+    q_info: dict[str, Any],
+    q_obs: dict[str, Any],
+    gallery: list[dict[str, Any]],
+    decision_adapter: DecisionModelAdapter,
+    *,
+    query_context: str | None = None,
+    prompt_context: dict[str, Any] | None = None,
+    candidate_labels: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Encode the selected observations and score one decision without writing to SQLite."""
+    questions = build_identity_questions(len(gallery))
+    slot_map: dict[str, dict[str, Any]] = {}
+    cand_ep_map: dict[str, dict[str, Any]] = {}
     q_crop, _ = load_crop_image(q_obs)
     q_encoded = encode_letterbox_data_url(q_crop)
     cand_inputs: list[tuple[str, list[dict[str, Any]]]] = []
+    image_hashes: dict[str, Any] = {"query": q_encoded["sha256"]}
     for si, cand in enumerate(gallery, 1):
         slot_key = f"entity_{si}"
-        lbl = f"Historical Entity {si}"
-        if prompt_ctx is not None:
-            c = prompt_ctx["candidates"][slot_key]
-            lbl = (
-                f"Historical Entity {si} "
-                f"[last_seen={c['last_seen_s']}s, gap={c['gap_s']}s, "
-                f"zone={c['last_zone']}, center={c['last_center_norm']}]"
-            )
+        slot_map[slot_key] = {
+            "entity_id": cand["entity_id"],
+            "obs_ids": [o["obs_id"] for o in cand["selected_obs"]],
+            "frames": [o["frame_index"] for o in cand["selected_obs"]],
+        }
+        cand_ep_map[slot_key] = {**slot_map[slot_key], "episode_ids": cand["episode_ids"]}
+        label = (candidate_labels or {}).get(slot_key, f"Historical Entity {si}")
         encoded_views = []
         for o in cand["selected_obs"]:
             cim, _ = load_crop_image(o)
             encoded_views.append(encode_letterbox_data_url(cim))
-        cand_inputs.append((lbl, encoded_views))
+        image_hashes[slot_key] = [view["sha256"] for view in encoded_views]
+        cand_inputs.append((label, encoded_views))
 
     decision = decision_adapter.decide(
         query_image=q_encoded,
         candidates=cand_inputs,
         questions=questions,
-        query_context=query_ctx_text,
+        query_context=query_context,
     )
 
     probs = {str(k): float(v) for k, v in (decision.probabilities or {}).items()}
@@ -197,13 +211,13 @@ def decide_episode(
     second_prob = ranked[1][1] if len(ranked) >= 2 else 0.0
     choice = str(decision.choice)
     return {
-        "episode_id": episode_id,
+        "episode_id": q_info["episode_id"],
         "q_info": q_info,
         "q_obs": q_obs,
         "questions": questions,
         "slot_map": slot_map,
         "cand_ep_map": cand_ep_map,
-        "prompt_ctx": prompt_ctx,
+        "prompt_ctx": prompt_context,
         "decision": decision,
         "probs": probs,
         "top_slot": top_slot,
@@ -212,6 +226,7 @@ def decide_episode(
         "choice": choice,
         "chosen_prob": probs.get(choice, 0.0),
         "choice_is_argmax": choice == top_slot,
+        "image_sha256": image_hashes,
     }
 
 
